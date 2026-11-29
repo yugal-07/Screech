@@ -1,7 +1,7 @@
 // Send/Receive controls, status, and save action.
 import './style.css';
 import { Receiver, type ReceiveStatus, type ReceiveUpdate } from './receiver.ts';
-import { prepareFile, play, renderPrepared, wavBlob, type Prepared } from './sender.ts';
+import { prepareFile, play, renderPrepared, wavBlob, type Playback, type Prepared } from './sender.ts';
 import { SAMPLE_RATE } from './modem.ts';
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -23,9 +23,10 @@ const receiveInfo = $<HTMLElement>('receive-info');
 const meter = $<HTMLElement>('meter-fill');
 const saveLink = $<HTMLAnchorElement>('save');
 const clearButton = $<HTMLButtonElement>('clear');
+const v1Toggle = $<HTMLInputElement>('v1-compatible');
 
 let prepared: Prepared | null = null;
-let source: AudioBufferSourceNode | null = null;
+let playback: Playback | null = null;
 let context: AudioContext | null = null;
 let playing = false;
 let downloading = false;
@@ -52,6 +53,7 @@ function showMode(send: boolean): void {
 
 tabSend.addEventListener('click', () => showMode(true));
 tabReceive.addEventListener('click', () => showMode(false));
+v1Toggle.addEventListener('change', () => fileInput.dispatchEvent(new Event('change')));
 
 fileInput.addEventListener('change', async () => {
   stopPlayback();
@@ -65,7 +67,7 @@ fileInput.addEventListener('change', async () => {
     return;
   }
   sendInfo.textContent = 'Reading file…';
-  const result = await prepareFile(file);
+  const result = await prepareFile(file, v1Toggle.checked ? 1 : 2);
   if (!result.ok) {
     sendInfo.textContent = result.reason;
     return;
@@ -90,7 +92,7 @@ playButton.addEventListener('click', async () => {
   const pcm = await renderPrepared(selection, () => !playing);
   if (!pcm) return;
   sendStatus.textContent = 'Playing tones…';
-  source = play(
+  playback = play(
     context,
     pcm,
     (elapsed) => {
@@ -128,19 +130,15 @@ downloadAudio.addEventListener('click', async () => {
 
 function finishPlayback(): void {
   playing = false;
-  source = null;
+  playback = null;
   stopSend.disabled = true;
   playButton.disabled = !prepared;
 }
 
 function stopPlayback(): void {
   playing = false;
-  if (source) {
-    source.onended = null;
-    source.stop();
-    source.disconnect();
-    source = null;
-  }
+  playback?.stop();
+  playback = null;
   stopSend.disabled = true;
   playButton.disabled = !prepared;
   if (sendStatus.textContent?.startsWith('Playing')) sendStatus.textContent = 'Stopped.';
@@ -176,9 +174,12 @@ function setReceiveStatus(update: ReceiveUpdate): void {
   const session = receiver.collector.session;
   receiveStatus.textContent = update.message;
   receiveStatus.dataset.tone = statusTones[update.status];
-  receiveInfo.textContent = session
-    ? `${session.metadata.name} · ${session.receivedBytes} of ${session.metadata.fileSize} bytes verified`
+  const progress = session
+    ? session.metadata.compressed
+      ? `${session.receivedChunks} of ${session.expectedChunks} chunks`
+      : `${session.receivedBytes} of ${session.metadata.fileSize} bytes`
     : '';
+  receiveInfo.textContent = session ? `${session.metadata.name} · ${progress} verified` : '';
   if (session && update.status === 'listening' && session.receivedChunks === 0) {
     receiveInfo.textContent = `${session.metadata.name} · waiting for first chunk`;
   }

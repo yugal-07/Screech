@@ -210,6 +210,33 @@ describe('collector', () => {
   });
 });
 
+describe('compressed payloads', () => {
+  it('rejects a gzip stream larger than the declared file size', async () => {
+    const raw = new Uint8Array(8 * 1024);
+    const packed = new Uint8Array(
+      await new Response(
+        new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip')),
+      ).arrayBuffer(),
+    );
+    const session = new TransferSession(
+      1,
+      {
+        fileSize: 4096,
+        sha256: new Uint8Array(32),
+        name: 'bomb.txt',
+        compressed: true,
+        encodedSize: packed.length,
+      },
+      2,
+    );
+    for (let i = 0; i < packed.length; i += 128) {
+      session.addData(i / 128, packed.subarray(i, i + 128));
+    }
+    await expect(session.decode()).rejects.toThrow(/too large/);
+    await expect(session.matchesHash(session.assemble())).rejects.toThrow(/too large/);
+  });
+});
+
 describe('names', () => {
   it('trims at a complete character', () => {
     const name = 'é'.repeat(40); // 2 bytes each

@@ -196,6 +196,37 @@ button.primary {
   outline-offset: 2px;
 }
 
+.compat {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+  color: var(--muted);
+  font-size: 0.85em;
+  cursor: pointer;
+}
+
+.checkbox-art {
+  white-space: pre;
+}
+
+.checkbox-art::before {
+  content: "[ ]";
+}
+
+#v1-compatible:checked + .checkbox-art {
+  color: var(--accent);
+}
+
+#v1-compatible:checked + .checkbox-art::before {
+  content: "[x]";
+}
+
+#v1-compatible:focus-visible + .checkbox-art {
+  outline: 1px dashed var(--accent);
+  outline-offset: 2px;
+}
+
 /* Text states */
 
 .info,

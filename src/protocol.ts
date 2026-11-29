@@ -1,11 +1,16 @@
-// Wire protocol v1. Frame body = 9-byte header + payload + CRC-32 (big-endian).
+// Wire protocol. Frame body = 9-byte header + payload + CRC-32 (big-endian).
+// v1 keeps its original byte layout; v2 allows 128-byte chunks and compression.
 
 export const VERSION = 1;
+export const VERSION_2 = 2;
 export const MAX_FILE_SIZE = 4096;
 export const MAX_FILE_NAME = 64;
 export const CHUNK_SIZE = 64;
+export const CHUNK_SIZE_V2 = 128;
 export const MAX_CHUNKS = MAX_FILE_SIZE / CHUNK_SIZE;
+export const MAX_CHUNKS_V2 = MAX_FILE_SIZE / CHUNK_SIZE_V2;
 export const METADATA_LENGTH = 37; // fileSize + sha256 + nameLength
+export const METADATA_LENGTH_V2 = 40; // + compressed flag + encoded size
 export const HEADER_SIZE = 9;
 export const CRC_SIZE = 4;
 
@@ -13,11 +18,13 @@ export type Metadata = {
   fileSize: number;
   sha256: Uint8Array;
   name: string;
+  compressed?: boolean;
+  encodedSize?: number;
 };
 
 export type Frame =
-  | { kind: 0; transferId: number; payload: Metadata }
-  | { kind: 1; transferId: number; index: number; payload: Uint8Array };
+  | { kind: 0; transferId: number; payload: Metadata; version?: 1 | 2 }
+  | { kind: 1; transferId: number; index: number; payload: Uint8Array; version?: 1 | 2 };
 
 export type ParseResult = { ok: true; frame: Frame } | { ok: false; reason: string };
 
@@ -37,12 +44,16 @@ export function crc32(bytes: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function chunkCount(fileSize: number): number {
-  return Math.ceil(fileSize / CHUNK_SIZE);
+const chunkSizeFor = (version: number) => (version === VERSION_2 ? CHUNK_SIZE_V2 : CHUNK_SIZE);
+const maxChunksFor = (version: number) => (version === VERSION_2 ? MAX_CHUNKS_V2 : MAX_CHUNKS);
+
+function chunkCount(fileSize: number, version: number = VERSION): number {
+  return Math.ceil(fileSize / chunkSizeFor(version));
 }
 
-export function chunkLength(fileSize: number, index: number): number {
-  return Math.min(CHUNK_SIZE, fileSize - CHUNK_SIZE * index);
+export function chunkLength(fileSize: number, index: number, version: number = VERSION): number {
+  const size = chunkSizeFor(version);
+  return Math.min(size, fileSize - size * index);
 }
 
 /** Truncate a name to at most 64 UTF-8 bytes without splitting a character. */
@@ -67,17 +78,22 @@ export function safeName(name: string): string {
   return clean.length > 0 ? clean : 'screech-file';
 }
 
-export function encodeMetadataBody(meta: Metadata): Uint8Array {
+export function encodeMetadataBody(meta: Metadata, version: number = VERSION): Uint8Array {
   const nameBytes = new TextEncoder().encode(meta.name);
   if (nameBytes.length < 1 || nameBytes.length > MAX_FILE_NAME) throw new Error('bad name');
   if (meta.sha256.length !== 32) throw new Error('bad hash');
   if (meta.fileSize > MAX_FILE_SIZE) throw new Error('file too large');
-  const body = new Uint8Array(METADATA_LENGTH + nameBytes.length);
+  const prefix = version === VERSION_2 ? METADATA_LENGTH_V2 : METADATA_LENGTH;
+  const body = new Uint8Array(prefix + nameBytes.length);
   const view = new DataView(body.buffer);
   view.setUint32(0, meta.fileSize);
   body.set(meta.sha256, 4);
   body[36] = nameBytes.length;
-  body.set(nameBytes, METADATA_LENGTH);
+  if (version === VERSION_2) {
+    body[37] = meta.compressed ? 1 : 0;
+    view.setUint16(38, meta.encodedSize ?? meta.fileSize);
+  }
+  body.set(nameBytes, prefix);
   return body;
 }
 
@@ -86,10 +102,11 @@ function frameBody(
   transferId: number,
   index: number,
   payload: Uint8Array,
+  version: number = VERSION,
 ): Uint8Array {
   const body = new Uint8Array(HEADER_SIZE + payload.length + CRC_SIZE);
   const view = new DataView(body.buffer);
-  body[0] = VERSION;
+  body[0] = version;
   body[1] = kind;
   view.setUint32(2, transferId >>> 0);
   view.setUint16(6, index);
@@ -99,20 +116,30 @@ function frameBody(
   return body;
 }
 
-/** A metadata frame payload plus its two leading copies' bytes. */
-export function encodeMetadataFrame(transferId: number, meta: Metadata): Uint8Array {
-  return frameBody(0, transferId, 0, encodeMetadataBody(meta));
+/** A metadata frame payload. */
+export function encodeMetadataFrame(transferId: number, meta: Metadata, version: number = VERSION): Uint8Array {
+  return frameBody(0, transferId, 0, encodeMetadataBody(meta, version), version);
 }
 
-export function encodeDataFrame(transferId: number, index: number, bytes: Uint8Array): Uint8Array {
-  return frameBody(1, transferId, index, bytes);
+export function encodeDataFrame(
+  transferId: number,
+  index: number,
+  bytes: Uint8Array,
+  version: number = VERSION,
+): Uint8Array {
+  return frameBody(1, transferId, index, bytes, version);
 }
 
 /** Split a validated file body into data frames, ascending chunk order. */
-export function encodeDataFrames(transferId: number, bytes: Uint8Array): Uint8Array[] {
+export function encodeDataFrames(
+  transferId: number,
+  bytes: Uint8Array,
+  version: number = VERSION,
+): Uint8Array[] {
+  const size = chunkSizeFor(version);
   const frames: Uint8Array[] = [];
-  for (let i = 0; i < chunkCount(bytes.length); i++) {
-    frames.push(encodeDataFrame(transferId, i, bytes.subarray(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE)));
+  for (let i = 0; i < chunkCount(bytes.length, version); i++) {
+    frames.push(encodeDataFrame(transferId, i, bytes.subarray(i * size, (i + 1) * size), version));
   }
   return frames;
 }
@@ -120,7 +147,8 @@ export function encodeDataFrames(transferId: number, bytes: Uint8Array): Uint8Ar
 export function parseFrame(bytes: Uint8Array): ParseResult {
   if (bytes.length < HEADER_SIZE + CRC_SIZE) return { ok: false, reason: 'truncated' };
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (bytes[0] !== VERSION) return { ok: false, reason: 'version' };
+  const version = bytes[0];
+  if (version !== VERSION && version !== VERSION_2) return { ok: false, reason: 'version' };
   const kind = bytes[1];
   if (kind !== 0 && kind !== 1) return { ok: false, reason: 'kind' };
   const transferId = view.getUint32(2);
@@ -134,17 +162,18 @@ export function parseFrame(bytes: Uint8Array): ParseResult {
   const payload = bytes.subarray(HEADER_SIZE, HEADER_SIZE + length);
 
   if (kind === 0) {
-    if (length < METADATA_LENGTH + 1 || length > METADATA_LENGTH + MAX_FILE_NAME) {
+    const prefix = version === VERSION_2 ? METADATA_LENGTH_V2 : METADATA_LENGTH;
+    if (length < prefix + 1 || length > prefix + MAX_FILE_NAME) {
       return { ok: false, reason: 'metadata length' };
     }
     const fileSize = view.getUint32(HEADER_SIZE);
     if (fileSize > MAX_FILE_SIZE) return { ok: false, reason: 'file size' };
     const nameLength = payload[36];
     if (nameLength < 1 || nameLength > MAX_FILE_NAME) return { ok: false, reason: 'name length' };
-    if (length !== METADATA_LENGTH + nameLength) return { ok: false, reason: 'name length' };
+    if (length !== prefix + nameLength) return { ok: false, reason: 'name length' };
     let name: string;
     try {
-      name = new TextDecoder('utf-8', { fatal: true }).decode(payload.subarray(METADATA_LENGTH));
+      name = new TextDecoder('utf-8', { fatal: true }).decode(payload.subarray(prefix));
     } catch {
       return { ok: false, reason: 'utf-8' };
     }
@@ -152,13 +181,15 @@ export function parseFrame(bytes: Uint8Array): ParseResult {
       fileSize,
       sha256: payload.slice(4, 36),
       name: safeName(name),
+      compressed: version === VERSION_2 && payload[37] === 1,
+      encodedSize: version === VERSION_2 ? view.getUint16(HEADER_SIZE + 38) : undefined,
     };
-    return { ok: true, frame: { kind: 0, transferId, payload: meta } };
+    return { ok: true, frame: { kind: 0, transferId, payload: meta, version } };
   }
 
-  if (length < 1 || length > CHUNK_SIZE) return { ok: false, reason: 'data length' };
-  if (index >= MAX_CHUNKS) return { ok: false, reason: 'chunk index' };
-  return { ok: true, frame: { kind: 1, transferId, index, payload: payload.slice() } };
+  if (length < 1 || length > chunkSizeFor(version)) return { ok: false, reason: 'data length' };
+  if (index >= maxChunksFor(version)) return { ok: false, reason: 'chunk index' };
+  return { ok: true, frame: { kind: 1, transferId, index, payload: payload.slice(), version } };
 }
 
 export async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
@@ -175,15 +206,21 @@ export function toHex(bytes: Uint8Array): string {
 export class TransferSession {
   readonly transferId: number;
   readonly metadata: Metadata;
+  readonly version: number;
   private readonly chunks = new Map<number, Uint8Array>();
 
-  constructor(transferId: number, metadata: Metadata) {
+  constructor(transferId: number, metadata: Metadata, version: number = VERSION) {
     this.transferId = transferId;
     this.metadata = metadata;
+    this.version = version;
+  }
+
+  get encodedSize(): number {
+    return this.metadata.encodedSize ?? this.metadata.fileSize;
   }
 
   get expectedChunks(): number {
-    return chunkCount(this.metadata.fileSize);
+    return chunkCount(this.encodedSize, this.version);
   }
 
   get receivedChunks(): number {
@@ -202,21 +239,49 @@ export class TransferSession {
 
   addData(index: number, payload: Uint8Array): 'accepted' | 'duplicate' | 'rejected' {
     if (index >= this.expectedChunks) return 'rejected';
-    if (payload.length !== chunkLength(this.metadata.fileSize, index)) return 'rejected';
+    if (payload.length !== chunkLength(this.encodedSize, index, this.version)) return 'rejected';
     if (this.chunks.has(index)) return 'duplicate';
     this.chunks.set(index, payload);
     return 'accepted';
   }
 
-  /** Bytes assembled so far; only complete once `complete` is true. */
+  /** Encoded bytes assembled so far; only complete once `complete` is true. */
   assemble(): Uint8Array {
-    const file = new Uint8Array(this.metadata.fileSize);
-    for (const [index, chunk] of this.chunks) file.set(chunk, index * CHUNK_SIZE);
+    const file = new Uint8Array(this.receivedBytes);
+    for (const [index, chunk] of this.chunks) {
+      file.set(chunk, index * chunkSizeFor(this.version));
+    }
     return file;
   }
 
-  matchesHash(bytes: Uint8Array): Promise<boolean> {
-    return sha256(bytes).then((hash) => toHex(hash) === toHex(this.metadata.sha256));
+  /** Original file bytes, inflating v2 payloads when needed. */
+  async decode(encoded: Uint8Array = this.assemble()): Promise<Uint8Array> {
+    if (!this.metadata.compressed) return encoded;
+    const stream = new Blob([encoded as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const reader = stream.getReader();
+    const out = new Uint8Array(this.metadata.fileSize);
+    let written = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (written + value.length > out.length) throw new Error('decompressed file is too large');
+        out.set(value, written);
+        written += value.length;
+      }
+    } catch (error) {
+      await reader.cancel().catch(() => {});
+      throw error;
+    } finally {
+      reader.releaseLock();
+    }
+    return out.subarray(0, written);
+  }
+
+  async matchesHash(bytes: Uint8Array): Promise<boolean> {
+    const original = await this.decode(bytes);
+    const hash = await sha256(original);
+    return toHex(hash) === toHex(this.metadata.sha256);
   }
 }
 
@@ -234,7 +299,7 @@ export class FrameCollector {
   accept(frame: Frame): CollectEvent {
     if (!this.session) {
       if (frame.kind !== 0) return { type: 'ignored' };
-      this.session = new TransferSession(frame.transferId, frame.payload);
+      this.session = new TransferSession(frame.transferId, frame.payload, frame.version ?? VERSION);
       if (this.session.complete) return completeEvent(this.session);
       return { type: 'metadata' };
     }

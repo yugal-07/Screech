@@ -1,14 +1,60 @@
-// Audio modem: 4-FSK, 8 ms symbols, 2 bits per symbol. No DOM APIs.
+// Audio modem: configurable 4-FSK. No DOM APIs.
 import { parseFrame } from './protocol.ts';
 
 export const SAMPLE_RATE = 24000;
-export const SYMBOL_SAMPLES = SAMPLE_RATE / 125; // 8 ms
 export const TONE_HZ = [1250, 1625, 2000, 2375] as const;
-export const TRAINING_SYMBOLS = 32;
 export const SYNC_BYTES = new Uint8Array([0xd3, 0x91, 0xc5, 0xa7]);
+export const TRAINING_SYMBOLS = 32;
 export const GUARD_MS = 64;
 export const AMPLITUDE = 0.2;
+export const SYMBOL_SAMPLES = (SAMPLE_RATE * 8) / 1000; // 8 ms, v1
+
 const FADE_SAMPLES = SAMPLE_RATE / 1000; // 1 ms
+const RING = 8192; // power-of-two hop history (~8 s at 1 kHz hops)
+
+export type ModemProfile = {
+  symbolMs: number;
+  tones: readonly number[];
+  windowMs: number;
+  trainingSymbols: number;
+  syncBytes: Uint8Array;
+  guardMs: number;
+  timingEvery: number;
+  confidence: number;
+  timingShare: number;
+  minRms: number;
+};
+
+export const V1_PROFILE: ModemProfile = {
+  symbolMs: 8,
+  tones: TONE_HZ,
+  windowMs: 6,
+  trainingSymbols: TRAINING_SYMBOLS,
+  syncBytes: SYNC_BYTES,
+  guardMs: GUARD_MS,
+  timingEvery: 16,
+  confidence: 2,
+  timingShare: 0.25,
+  minRms: 0.002,
+};
+
+// Shorter symbols need a shorter window and wider tone spacing, or adjacent
+// tones stop being separable.
+export const V2_PROFILE: ModemProfile = {
+  symbolMs: 4,
+  tones: [1000, 2000, 3000, 4000],
+  windowMs: 4,
+  trainingSymbols: TRAINING_SYMBOLS,
+  syncBytes: SYNC_BYTES,
+  guardMs: 32,
+  timingEvery: 12,
+  confidence: 2,
+  timingShare: 0.25,
+  minRms: 0.002,
+};
+
+const samplesPerSymbol = (p: ModemProfile) => Math.round((SAMPLE_RATE * p.symbolMs) / 1000);
+const guardSamples = (p: ModemProfile) => Math.round((SAMPLE_RATE * p.guardMs) / 1000);
 
 /** Symbols for a byte, most-significant pair first. */
 export function byteSymbols(byte: number): number[] {
@@ -22,69 +68,98 @@ export function bytesSymbols(bytes: Uint8Array): number[] {
 }
 
 /** Body symbols of a frame: data symbols plus a 3,0,3,0 group after each 16 bytes. */
-export function bodySymbols(frameBytes: Uint8Array): number[] {
+export function bodySymbols(frameBytes: Uint8Array, timingEvery: number = 16): number[] {
   const symbols: number[] = [];
   const total = frameBytes.length;
   frameBytes.forEach((byte, i) => {
     symbols.push(...byteSymbols(byte));
-    if ((i + 1) % 16 === 0 && i + 1 < total) symbols.push(3, 0, 3, 0);
+    if ((i + 1) % timingEvery === 0 && i + 1 < total) symbols.push(3, 0, 3, 0);
   });
   return symbols;
 }
 
 /** Full symbol sequence of one frame, guard excluded. */
-export function frameSymbols(frameBytes: Uint8Array): number[] {
-  const training = Array.from({ length: TRAINING_SYMBOLS }, (_, i) => (i % 2 === 0 ? 0 : 3));
-  return [...training, ...bytesSymbols(SYNC_BYTES), ...bodySymbols(frameBytes)];
+export function frameSymbols(frameBytes: Uint8Array, p: ModemProfile = V1_PROFILE): number[] {
+  const training = Array.from({ length: p.trainingSymbols }, (_, i) => (i % 2 === 0 ? 0 : 3));
+  return [...training, ...bytesSymbols(p.syncBytes), ...bodySymbols(frameBytes, p.timingEvery)];
 }
 
-/** Playback seconds for one frame of `frameBytes.length` body bytes. */
-export function frameSeconds(bodyBytes: number): number {
-  return (GUARD_MS + (frameSymbols(new Uint8Array(bodyBytes)).length * SYMBOL_SAMPLES * 1000) / SAMPLE_RATE) / 1000;
+function frameSymbolCount(bodyBytes: number, p: ModemProfile): number {
+  const timingGroups = Math.max(0, Math.floor((bodyBytes - 1) / p.timingEvery));
+  return p.trainingSymbols + p.syncBytes.length * 4 + 4 * bodyBytes + 4 * timingGroups;
 }
 
-/** Render one frame as mono PCM at 24 kHz. */
-export function renderFrame(frameBytes: Uint8Array): Float32Array {
-  const guard = (GUARD_MS * SAMPLE_RATE) / 1000;
-  const symbols = frameSymbols(frameBytes);
-  const out = new Float32Array(guard + symbols.length * SYMBOL_SAMPLES);
-  const twoPiF = TONE_HZ.map((hz) => (2 * Math.PI * hz) / SAMPLE_RATE);
-  let phase = 0;
-  let pos = guard;
-  for (const symbol of symbols) {
-    const step = twoPiF[symbol];
-    for (let i = 0; i < SYMBOL_SAMPLES; i++) {
-      out[pos++] = AMPLITUDE * Math.sin(phase);
-      phase += step;
-    }
-    if (phase > Math.PI * 2) phase -= Math.PI * 2;
+/** Sample count for one frame of `bodyBytes` payload bytes, guard included. */
+export function frameRenderSamples(bodyBytes: number, p: ModemProfile = V1_PROFILE): number {
+  return guardSamples(p) + frameSymbolCount(bodyBytes, p) * samplesPerSymbol(p);
+}
+
+/** Playback seconds for one frame of `bodyBytes` payload bytes. */
+export function frameSeconds(bodyBytes: number, p: ModemProfile = V1_PROFILE): number {
+  return frameRenderSamples(bodyBytes, p) / SAMPLE_RATE;
+}
+
+const waveCache = new WeakMap<ModemProfile, Float32Array[]>();
+
+/** One integer-cycle tone table per symbol; every tone completes a whole number
+ * of cycles in a symbol, so symbols can be copied instead of synthesised. */
+function toneWaves(p: ModemProfile): Float32Array[] {
+  let waves = waveCache.get(p);
+  if (!waves) {
+    const n = samplesPerSymbol(p);
+    waves = p.tones.map((hz) => {
+      const wave = new Float32Array(n);
+      for (let i = 0; i < n; i++) wave[i] = AMPLITUDE * Math.sin((2 * Math.PI * hz * i) / SAMPLE_RATE);
+      return wave;
+    });
+    waveCache.set(p, waves);
+  }
+  return waves;
+}
+
+/** Render one frame into `out` starting at `offset`; returns samples written. */
+export function renderFrameInto(
+  out: Float32Array,
+  offset: number,
+  frameBytes: Uint8Array,
+  p: ModemProfile = V1_PROFILE,
+): number {
+  const guard = guardSamples(p);
+  const waves = toneWaves(p);
+  const symLen = samplesPerSymbol(p);
+  let pos = offset + guard;
+  for (const symbol of frameSymbols(frameBytes, p)) {
+    out.set(waves[symbol], pos);
+    pos += symLen;
   }
   for (let i = 0; i < FADE_SAMPLES; i++) {
     const gain = i / FADE_SAMPLES;
-    out[guard + i] *= gain;
-    out[out.length - 1 - i] *= gain;
+    out[offset + guard + i] *= gain;
+    out[pos - 1 - i] *= gain;
   }
+  return pos - offset;
+}
+
+/** Render one frame as mono PCM at 24 kHz. */
+export function renderFrame(frameBytes: Uint8Array, p: ModemProfile = V1_PROFILE): Float32Array {
+  const out = new Float32Array(frameRenderSamples(frameBytes.length, p));
+  renderFrameInto(out, 0, frameBytes, p);
   return out;
 }
 
 /** Concatenate several rendered frames into one buffer. */
-export function renderFrames(frames: Uint8Array[]): Float32Array {
-  const parts = frames.map(renderFrame);
-  const total = parts.reduce((sum, part) => sum + part.length, 0);
+export function renderFrames(frames: Uint8Array[], p: ModemProfile = V1_PROFILE): Float32Array {
+  let total = 0;
+  for (const frame of frames) total += frameRenderSamples(frame.length, p);
   const out = new Float32Array(total);
   let pos = 0;
-  for (const part of parts) {
-    out.set(part, pos);
-    pos += part.length;
-  }
+  for (const frame of frames) pos += renderFrameInto(out, pos, frame, p);
   return out;
 }
 
-export function totalSeconds(frames: Uint8Array[]): number {
-  return frames.reduce((sum, frame) => sum + frameSeconds(frame.length), 0);
+export function totalSeconds(frames: Uint8Array[], p: ModemProfile = V1_PROFILE): number {
+  return frames.reduce((sum, frame) => sum + frameSeconds(frame.length, p), 0);
 }
-
-export type ToneSample = { powers: Float32Array; rms: number };
 
 /** One Hann window for a slice of `n` samples; identical for every hop at a rate. */
 export function hannWindow(n: number): Float32Array {
@@ -93,28 +168,50 @@ export function hannWindow(n: number): Float32Array {
   return window;
 }
 
-/** Hann-windowed Goertzel powers at the four tones for one window of samples. */
-export function tonePowers(
+type ToneCache = { coeffs: Float64Array; scratch: Float32Array };
+const toneCache = new Map<string, ToneCache>();
+
+function getToneCache(n: number, sampleRate: number, tones: readonly number[]): ToneCache {
+  const key = `${sampleRate}|${n}|${tones.join(',')}`;
+  let cache = toneCache.get(key);
+  if (!cache) {
+    cache = {
+      coeffs: Float64Array.from(tones, (hz) => 2 * Math.cos((2 * Math.PI * hz) / sampleRate)),
+      scratch: new Float32Array(n),
+    };
+    toneCache.set(key, cache);
+  }
+  return cache;
+}
+
+/** Goertzel powers at every tone for one window; windowed samples are shared. */
+function tonePowersInto(
   samples: Float32Array,
-  sampleRate: number,
-  window = hannWindow(samples.length),
-): ToneSample {
+  window: Float32Array,
+  cache: ToneCache,
+  tones: readonly number[],
+  out: Float32Array,
+): number {
   const n = samples.length;
-  const powers = new Float32Array(4);
+  const scratch = cache.scratch;
   let sumSquares = 0;
-  for (const [index, hz] of TONE_HZ.entries()) {
-    const c = 2 * Math.cos((2 * Math.PI * hz) / sampleRate);
+  for (let i = 0; i < n; i++) {
+    const sample = samples[i];
+    scratch[i] = sample * window[i];
+    sumSquares += sample * sample;
+  }
+  for (let t = 0; t < tones.length; t++) {
+    const c = cache.coeffs[t];
     let s1 = 0;
     let s2 = 0;
     for (let i = 0; i < n; i++) {
-      const s0 = samples[i] * window[i] + c * s1 - s2;
+      const s0 = scratch[i] + c * s1 - s2;
       s2 = s1;
       s1 = s0;
     }
-    powers[index] = s1 * s1 + s2 * s2 - c * s1 * s2;
+    out[t] = s1 * s1 + s2 * s2 - c * s1 * s2;
   }
-  for (let i = 0; i < n; i++) sumSquares += samples[i] * samples[i];
-  return { powers, rms: Math.sqrt(sumSquares / n) };
+  return Math.sqrt(sumSquares / n);
 }
 
 export type SymbolReading = { tone: number; ratio: number; share: number };
@@ -124,7 +221,7 @@ export function readSymbol(powers: Float32Array): SymbolReading {
   let best = 0;
   let second = 1;
   if (powers[second] > powers[best]) [best, second] = [second, best];
-  for (let i = 2; i < 4; i++) {
+  for (let i = 2; i < powers.length; i++) {
     if (powers[i] > powers[best]) {
       second = best;
       best = i;
@@ -133,7 +230,7 @@ export function readSymbol(powers: Float32Array): SymbolReading {
     }
   }
   let total = 0;
-  for (let i = 0; i < 4; i++) total += powers[i];
+  for (const power of powers) total += power;
   const runner = powers[second];
   const share = total > 0 ? powers[best] / total : 0;
   return { tone: best, ratio: runner > 0 ? powers[best] / runner : Infinity, share };
@@ -144,16 +241,20 @@ export function validFrame(bytes: Uint8Array): boolean {
   return parseFrame(bytes).ok;
 }
 
-const WINDOW_MS = 6;
-const MIN_RMS = 0.002;
-const CONFIDENCE = 2; // winner power must be at least twice the runner-up
-const TIMING_SHARE = 0.25; // mean tone share for a usable timing group
-const RING = 8192; // power-of-two hop history (~8 s at 1 kHz hops)
+const syncCache = new WeakMap<ModemProfile, number[]>();
+function syncSymbols(p: ModemProfile): number[] {
+  let symbols = syncCache.get(p);
+  if (!symbols) {
+    symbols = bytesSymbols(p.syncBytes);
+    syncCache.set(p, symbols);
+  }
+  return symbols;
+}
 
 type ReadState = {
   startHop: number; // sync-end hop the frame was found at
-  hop: number; // nominal grid hop of the last symbol read
-  offset: number; // millisecond correction applied to the grid
+  pos: number; // fractional position of the last symbol read
+  rate: number; // estimated symbol spacing in hops, updated by timing groups
   bytes: number[];
   partial: number;
   symbolsInByte: number;
@@ -169,10 +270,14 @@ export type SymbolScores = { tone: number; ratio: number; share: number; rms: nu
  */
 export class Decoder {
   readonly sampleRate: number;
+  private readonly p: ModemProfile;
   private readonly sr: number;
+  private readonly symMs: number;
   private readonly half: number;
   private readonly winLen: number;
   private readonly window: Float32Array;
+  private readonly toneCache: ToneCache;
+  private readonly scorePowers = new Float32Array(4);
   private readonly powers = new Float32Array(RING * 4);
   private readonly rmss = new Float32Array(RING);
   private scoreFloor = 0; // hops below this are invalid
@@ -184,12 +289,15 @@ export class Decoder {
   private frames: Uint8Array[] = [];
   lastRms = 0;
 
-  constructor(sampleRate: number) {
+  constructor(sampleRate: number, profile: ModemProfile = V1_PROFILE) {
     this.sampleRate = sampleRate;
+    this.p = profile;
     this.sr = sampleRate;
-    this.half = Math.round((WINDOW_MS / 2 / 1000) * sampleRate);
+    this.symMs = profile.symbolMs;
+    this.half = Math.round((profile.windowMs / 2 / 1000) * sampleRate);
     this.winLen = this.half * 2;
     this.window = hannWindow(this.winLen);
+    this.toneCache = getToneCache(this.winLen, sampleRate, profile.tones);
   }
 
   push(samples: Float32Array, startIndex: number): Uint8Array[] {
@@ -210,6 +318,15 @@ export class Decoder {
     return this.drain();
   }
 
+  /** Score the trailing lookahead at end of input and drain remaining frames. */
+  flush(): Uint8Array[] {
+    const pending = this.pending;
+    if (pending === null) return this.drain();
+    const tail = new Float32Array(Math.round(0.032 * this.sr));
+    this.push(tail, this.pendingStart + pending.length);
+    return this.drain();
+  }
+
   drain(): Uint8Array[] {
     const frames = this.frames;
     this.frames = [];
@@ -217,7 +334,8 @@ export class Decoder {
   }
 
   /** Strongest tone at an already-scored hop. */
-  readAt(hop: number): SymbolScores | null {    if (!this.valid(hop)) return null;
+  readAt(hop: number): SymbolScores | null {
+    if (!this.valid(hop)) return null;
     const slot = (hop % RING) * 4;
     const p = this.powers.subarray(slot, slot + 4);
     const reading = readSymbol(p);
@@ -257,11 +375,17 @@ export class Decoder {
         continue;
       }
       const slice = pending.subarray(from - this.pendingStart, from - this.pendingStart + this.winLen);
-      const sample = tonePowers(slice, this.sr, this.window);
+      const rms = tonePowersInto(
+        slice,
+        this.window,
+        this.toneCache,
+        this.p.tones,
+        this.scorePowers,
+      );
       const slot = (this.endHop % RING) * 4;
-      this.powers.set(sample.powers, slot);
-      this.rmss[this.endHop % RING] = sample.rms;
-      this.lastRms = sample.rms;
+      this.powers.set(this.scorePowers, slot);
+      this.rmss[this.endHop % RING] = rms;
+      this.lastRms = rms;
       this.endHop++;
     }
     const keep = Math.round((this.endHop * this.sr) / 1000) - this.half;
@@ -292,8 +416,8 @@ export class Decoder {
       ) {
         this.read = {
           startHop: this.scanHop,
-          hop: this.scanHop,
-          offset: 0,
+          pos: this.scanHop,
+          rate: this.symMs,
           bytes: [],
           partial: 0,
           symbolsInByte: 0,
@@ -308,48 +432,48 @@ export class Decoder {
 
   /** Mean tone share when `hop` is the last sync symbol, or null. */
   private detect(hop: number): number | null {
-    const first = hop - 8 * (TRAINING_SYMBOLS + 16); // 376 hops before the sync end
+    const sync = syncSymbols(this.p);
+    const count = sync.length;
+    const first = hop - this.symMs * (this.p.trainingSymbols + count);
     if (first < this.scoreFloor || !this.valid(hop)) return null;
-    const sync = bytesSymbols(SYNC_BYTES);
-    let matches = 0;
-    for (let k = 0; k < 16; k++) {
-      if (this.confident(hop - 8 * k, sync[15 - k])) matches++;
+    for (let k = 0; k < count; k++) {
+      if (!this.confident(hop - this.symMs * k, sync[count - 1 - k])) return null;
     }
-    if (matches < 16) return null;
-    if (this.rms(hop) < MIN_RMS) return null;
+    if (this.rms(hop) < this.p.minRms) return null;
     let trained = 0;
-    for (let k = 0; k < TRAINING_SYMBOLS; k++) {
-      const expected = (TRAINING_SYMBOLS - 1 - k) % 2 === 0 ? 0 : 3;
-      if (this.confident(hop - 8 * (16 + k), expected)) trained++;
+    for (let k = 0; k < this.p.trainingSymbols; k++) {
+      const expected = (this.p.trainingSymbols - 1 - k) % 2 === 0 ? 0 : 3;
+      if (this.confident(hop - this.symMs * (count + k), expected)) trained++;
     }
-    if (trained < 28) return null;
+    if (trained < this.p.trainingSymbols - 4) return null;
     let sum = 0;
-    for (let k = 0; k < 16; k++) sum += this.share(hop - 8 * k, sync[15 - k]);
-    for (let k = 0; k < TRAINING_SYMBOLS; k++) {
-      const expected = (TRAINING_SYMBOLS - 1 - k) % 2 === 0 ? 0 : 3;
-      sum += this.share(hop - 8 * (16 + k), expected);
+    for (let k = 0; k < count; k++) sum += this.share(hop - this.symMs * k, sync[count - 1 - k]);
+    for (let k = 0; k < this.p.trainingSymbols; k++) {
+      const expected = (this.p.trainingSymbols - 1 - k) % 2 === 0 ? 0 : 3;
+      sum += this.share(hop - this.symMs * (count + k), expected);
     }
-    return sum / (16 + TRAINING_SYMBOLS);
+    return sum / (count + this.p.trainingSymbols);
   }
 
   private confident(hop: number, tone: number): boolean {
     const reading = this.readAt(hop);
-    return reading !== null && reading.tone === tone && reading.ratio >= CONFIDENCE;
+    return reading !== null && reading.tone === tone && reading.ratio >= this.p.confidence;
   }
 
   private share(hop: number, tone: number): number {
-    const total = this.power(hop, 0) + this.power(hop, 1) + this.power(hop, 2) + this.power(hop, 3);
+    let total = 0;
+    for (let i = 0; i < 4; i++) total += this.power(hop, i);
     return total > 0 ? this.power(hop, tone) / total : 0;
   }
 
   private advance(): 'wait' | 'progress' {
     const read = this.read!;
     if (read.awaitingTiming) return this.timing(read);
-    const hop = read.hop + 8 + read.offset;
+    const hop = Math.round(read.pos + read.rate);
     if (hop < this.scoreFloor) return this.fail();
     if (hop >= this.endHop) return 'wait';
     const reading = this.readAt(hop)!;
-    read.hop += 8;
+    read.pos += read.rate;
     read.partial = (read.partial << 2) | reading.tone;
     read.symbolsInByte++;
     if (read.symbolsInByte < 4) return 'progress';
@@ -360,34 +484,37 @@ export class Decoder {
     const count = read.bytes.length;
     if (count === 9) {
       const length = byte;
-      if (length < 1 || length > 101) return this.fail();
+      if (length < 1 || length > 255) return this.fail();
       read.bodyLength = 13 + length;
     }
     if (count === read.bodyLength) return this.finish(read);
-    if (count % 16 === 0 && count < read.bodyLength) {
+    if (count % this.p.timingEvery === 0) {
       read.awaitingTiming = true;
       return this.timing(read);
     }
     return 'progress';
   }
 
-  /** Re-align on the 3,0,3,0 group after every 16 body bytes. */
+  /** Re-align on the 3,0,3,0 group and fold the residual into the symbol rate. */
   private timing(read: ReadState): 'wait' | 'progress' {
-    const base = read.hop + 8 + read.offset;
+    const base = Math.round(read.pos + read.rate);
     if (base + 26 >= this.endHop) return 'wait';
-    let best = read.offset;
+    let best = 0;
     let bestShare = 0;
     for (const delta of [0, -1, 1, -2, 2]) {
       let sum = 0;
-      for (let k = 0; k < 4; k++) sum += this.share(base + 8 * k + delta, k % 2 === 0 ? 3 : 0);
+      for (let k = 0; k < 4; k++) {
+        sum += this.share(Math.round(read.pos + read.rate * (k + 1)) + delta, k % 2 === 0 ? 3 : 0);
+      }
       const mean = sum / 4;
       if (mean > bestShare) {
         bestShare = mean;
         best = delta;
       }
     }
-    read.offset = bestShare >= TIMING_SHARE ? best : read.offset;
-    read.hop += 32; // four timing symbols
+    const shift = bestShare >= this.p.timingShare ? best : 0;
+    read.pos += 4 * read.rate + shift; // four timing symbols plus the residual
+    read.rate += shift / (4 * this.p.timingEvery);
     read.awaitingTiming = false;
     return 'progress';
   }
@@ -396,9 +523,11 @@ export class Decoder {
     const bytes = Uint8Array.from(read.bytes);
     if (validFrame(bytes)) {
       this.frames.push(bytes);
-      this.scanHop = Math.max(this.scanHop, read.hop + 1);
+      // Re-scan from just past this frame's sync; timing corrections can push
+      // the nominal read cursor past the start of the next frame.
+      this.scanHop = Math.max(this.scanHop, read.startHop + 2 * this.symMs);
     } else {
-      this.scanHop = Math.max(this.scanHop, read.startHop + 8);
+      this.scanHop = Math.max(this.scanHop, read.startHop + this.symMs);
     }
     this.read = null;
     return 'progress';
@@ -406,11 +535,8 @@ export class Decoder {
 
   private fail(): 'progress' {
     const read = this.read!;
-    this.scanHop = Math.max(this.scanHop, read.startHop + 8);
+    this.scanHop = Math.max(this.scanHop, read.startHop + this.symMs);
     this.read = null;
     return 'progress';
   }
-
-
 }
-

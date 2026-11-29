@@ -20,6 +20,7 @@ export type ReceiveUpdate = {
 };
 
 const REPLAY_TIMEOUT_MS = 7000;
+const METER_MS = 50;
 
 /**
  * One receive operation. Stopping releases the mic and keeps collected chunks;
@@ -34,8 +35,12 @@ export class Receiver {
   private source: MediaStreamAudioSourceNode | null = null;
   private node: AudioWorkletNode | null = null;
   private lastFrameAt = 0;
+  private lastMeterAt = 0;
   private verification = 0;
   private update: (update: ReceiveUpdate) => void = () => {};
+  private decodeProgress: ((processed: number) => void) | null = null;
+  private decodeDone: (() => void) | null = null;
+  private finishDecode: (() => void) | null = null;
 
   private readonly onVerified: (bytes: Uint8Array) => void;
 
@@ -84,14 +89,24 @@ export class Receiver {
   }
 
   private async listen(): Promise<void> {
+    const stream = this.stream;
+    if (!stream) return;
     const context = new AudioContext();
     this.context = context;
-    await context.resume();
+    const moduleReady = context.audioWorklet.addModule(workletUrl);
     const worker = this.spawnWorker();
-    await context.audioWorklet.addModule(workletUrl);
+    await Promise.all([context.resume(), moduleReady]);
+    // A stop during startup wins over late audio setup.
+    if (this.status !== 'starting' || this.worker !== worker) {
+      if (this.worker === worker) {
+        worker.terminate();
+        this.worker = null;
+      }
+      return;
+    }
     const channel = new MessageChannel();
     this.node = new AudioWorkletNode(context, 'capture');
-    this.source = context.createMediaStreamSource(this.stream!);
+    this.source = context.createMediaStreamSource(stream);
     this.source.connect(this.node);
     this.node.connect(context.destination); // silent: the worklet emits no output
     // Microphone samples travel worklet -> port2 -> worker without touching the main thread.
@@ -108,14 +123,16 @@ export class Receiver {
     worker.onmessage = ({ data }: MessageEvent<DecodeOut>) => {
       if (data.type === 'rms') this.emitFrameLevel(data.rms);
       if (data.type === 'frame') this.onFrame(data.frame);
+      if (data.type === 'progress') this.decodeProgress?.(data.processed);
+      if (data.type === 'done') this.decodeDone?.();
     };
     return worker;
   }
 
   /**
    * Decode tones from an audio file (e.g. the WAV downloaded on the sender)
-   * instead of the microphone. Chunks land in the same session, so mic listening
-   * and file decoding can each fill in what the other is missing.
+   * instead of the microphone. Completion waits for the worker to score the
+   * final samples, so a short tail can't be cut off by the UI.
    */
   async decodeAudioFile(file: File): Promise<void> {
     if (this.status === 'starting' || this.status === 'listening') return;
@@ -138,20 +155,31 @@ export class Receiver {
     const channel = new MessageChannel();
     worker.postMessage({ type: 'port', port: channel.port1 } satisfies DecodeIn, [channel.port1]);
     worker.postMessage({ type: 'rate', sampleRate } satisfies DecodeIn);
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+    this.decodeProgress = (processed) => this.emitDecodingProgress(processed, pcm.length);
+    this.decodeDone = () => resolveDone();
+    this.finishDecode = () => resolveDone();
     const batch = sampleRate; // one second of samples per post
-    for (let start = 0; start < pcm.length; start += batch) {
-      // stop() terminates the worker; leave the loop when that happened.
+    try {
+      for (let start = 0; start < pcm.length; start += batch) {
+        if (this.worker !== worker) return;
+        const end = Math.min(start + batch, pcm.length);
+        const chunk = pcm.slice(start, end);
+        channel.port2.postMessage(chunk, [chunk.buffer]);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
       if (this.worker !== worker) return;
-      const end = Math.min(start + batch, pcm.length);
-      const chunk = pcm.slice(start, end);
-      channel.port2.postMessage(chunk, [chunk.buffer]);
-      const progress = `Decoding audio… ${Math.round((100 * end) / pcm.length)}%`;
-      const session = this.collector.session;
-      if (session) this.emit('listening', `${this.message()} · ${progress}`);
-      else this.emit('starting', progress);
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      channel.port2.postMessage({ end: true });
+      await done;
+      if (this.worker !== worker) return;
+    } finally {
+      this.decodeProgress = null;
+      this.decodeDone = null;
+      this.finishDecode = null;
     }
-    if (this.worker !== worker) return;
     this.lastFrameAt = performance.now();
     if (this.collector.session) {
       this.emit('listening', `${this.message()} — decode the audio again or listen for a replay to fill gaps.`);
@@ -160,15 +188,26 @@ export class Receiver {
     }
   }
 
+  private emitDecodingProgress(processed: number, total: number): void {
+    const progress = `Decoding audio… ${Math.round((100 * processed) / total)}%`;
+    const session = this.collector.session;
+    this.emit(session ? 'listening' : 'starting', session ? `${this.message()} · ${progress}` : progress);
+  }
+
   private emitFrameLevel(rms: number): void {
-    if (this.status === 'listening' || this.status === 'waiting') {
-      this.update({ status: this.status, message: this.message(), rms });
-    }
+    if (this.status !== 'listening' && this.status !== 'waiting') return;
+    const now = performance.now();
+    if (now - this.lastMeterAt < METER_MS) return;
+    this.lastMeterAt = now;
+    this.update({ status: this.status, message: this.message(), rms });
   }
 
   private message(): string {
     const session = this.collector.session;
     if (!session) return 'Listening for a file';
+    if (session.metadata.compressed) {
+      return `${session.receivedChunks} of ${session.expectedChunks} chunks`;
+    }
     return `${session.receivedBytes} of ${session.metadata.fileSize} bytes`;
   }
 
@@ -190,18 +229,24 @@ export class Receiver {
     const session = this.collector.session;
     if (!session || this.status === 'verifying') return;
     const token = ++this.verification;
-    const file = session.assemble();
     this.stopListening();
     this.emit('verifying', 'Checking the file…');
-    const ok = await session.matchesHash(file);
-    // Clearing or replacing the session mid-check must not restore a result.
-    if (token !== this.verification || this.collector.session !== session) return;
-    if (ok) {
-      this.emit('verified', 'File received and verified');
-      this.onVerified(file);
-    } else {
+    try {
+      const file = await session.decode();
+      const ok = await session.matchesHash(session.assemble());
+      // Clearing or replacing the session mid-check must not restore a result.
+      if (token !== this.verification || this.collector.session !== session) return;
+      if (ok) {
+        this.emit('verified', 'File received and verified');
+        this.onVerified(file);
+      } else {
+        this.collector.clear();
+        this.emit('mismatch', 'The file did not match. Start listening and play it again.');
+      }
+    } catch {
+      if (token !== this.verification || this.collector.session !== session) return;
       this.collector.clear();
-      this.emit('mismatch', 'The file did not match. Start listening and play it again.');
+      this.emit('mismatch', 'The file could not be decoded. Start listening and play it again.');
     }
   }
 
@@ -219,6 +264,8 @@ export class Receiver {
   }
 
   private stopListening(): void {
+    this.finishDecode?.();
+    this.finishDecode = null;
     this.worker?.terminate();
     this.worker = null;
     this.node?.disconnect();

@@ -55,6 +55,43 @@ describe('receiver cancellation', () => {
     expect(receiver.collector.session).toBeNull();
   });
 
+  it('stays stopped when halted during audio setup', async () => {
+    let finishResume!: () => void;
+    const resume = new Promise<void>((resolve) => {
+      finishResume = resolve;
+    });
+    class FakeAudioContext {
+      sampleRate = 48000;
+      audioWorklet = { addModule: () => Promise.resolve() };
+      destination = {};
+      resume = () => resume;
+      close = vi.fn(() => Promise.resolve());
+    }
+    const worker = { postMessage: vi.fn(), terminate: vi.fn(), onmessage: null };
+    vi.stubGlobal('AudioContext', FakeAudioContext);
+    vi.stubGlobal('Worker', class {
+      postMessage = worker.postMessage;
+      terminate = worker.terminate;
+      onmessage = worker.onmessage;
+    });
+
+    const mic = stubMic();
+    const receiver = new Receiver(() => {});
+    const statuses: string[] = [];
+    receiver.onChange((update) => statuses.push(update.status));
+    const started = receiver.start();
+    mic.grant(streamFor(mic.tracks));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    receiver.stop();
+    finishResume();
+    await started;
+    vi.unstubAllGlobals();
+
+    expect(statuses).not.toContain('error');
+    expect(receiver.status).toBe('idle');
+    expect(worker.terminate).toHaveBeenCalled();
+  });
+
   it('starts a session only on valid metadata and ignores foreign ids', () => {
     const receiver = new Receiver(() => {});
     const accept = (receiver as unknown as { onFrame: (frame: Frame) => void }).onFrame.bind(receiver);
