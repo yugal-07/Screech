@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#12161c" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Screech</title>
+  </head>
+  <body>
+    <main id="app">
+      <header>
+        <h1>Screech</h1>
+        <p class="sub">Send a file between two devices with sound.</p>
+      </header>
+
+      <div class="modes" role="tablist" aria-label="Mode">
+        <button id="tab-send" role="tab" aria-selected="true" type="button">Send</button>
+        <button id="tab-receive" role="tab" aria-selected="false" type="button">Receive</button>
+      </div>
+
+      <section id="send-panel" aria-labelledby="tab-send">
+        <input id="file" type="file" class="visually-hidden" />
+        <label for="file" class="file-drop">Choose a file (up to 4 KiB)</label>
+        <p id="send-info" class="info">No file selected.</p>
+        <div class="row">
+          <button id="play" type="button" disabled>Play tones</button>
+          <button id="download-audio" type="button" disabled>Download audio</button>
+          <button id="stop-send" type="button" disabled>Stop</button>
+        </div>
+        <p id="send-status" class="status" aria-live="polite"></p>
+      </section>
+
+      <section id="receive-panel" aria-labelledby="tab-receive" hidden>
+        <div class="row">
+          <button id="listen" type="button">Start listening</button>
+          <button id="stop-listen" type="button" disabled>Stop listening</button>
+        </div>
+        <p id="receive-status" class="status" aria-live="polite">Not listening.</p>
+        <div class="meter" aria-hidden="true"><div id="meter-fill"></div></div>
+        <p id="receive-info" class="info"></p>
+        <input id="audio-file" type="file" accept="audio/*,.wav" class="visually-hidden" />
+        <label for="audio-file" class="file-drop">Decode from an audio file (the WAV saved by a sender)</label>
+        <div class="row">
+          <a id="save" type="button" class="button-link" hidden>Save file</a>
+          <button id="clear" type="button" hidden>Clear transfer</button>
+        </div>
+      </section>
+
+      <footer>
+        <p id="offline" class="hint" hidden>Ready offline</p>
+        <p class="hint">
+          Phones and laptops: mic access needs HTTPS or http://localhost. Keep the devices 20–50 cm apart,
+          speaker volume low, and both screens awake.
+        </p>
+      </footer>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
