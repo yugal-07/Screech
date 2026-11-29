@@ -2,6 +2,8 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  // Project Pages serves from /Screech/, so assets must be relative.
+  base: './',
   plugins: [
     VitePWA({
       registerType: 'prompt',
@@ -11,7 +13,7 @@ export default defineConfig({
         name: 'Screech',
         short_name: 'Screech',
         description: 'Send a file between two devices with sound.',
-        start_url: '/',
+        start_url: './',
         display: 'standalone',
         background_color: '#12161c',
         theme_color: '#12161c',
