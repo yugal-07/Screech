@@ -4,6 +4,8 @@ Two devices. One file. A whole lot of beeps.
 
 Screech sends small files between devices using sound. No Wi-Fi, no Bluetooth, no cloud — just audio doing its thing.
 
+**[Open the app](https://yugal-07.github.io/Screech/)**
+
 ## How to use
 
 1. Open Screech on two devices.
