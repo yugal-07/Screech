@@ -20,18 +20,12 @@ Tips:
 ## Run it locally
 
 ```sh
+git clone https://github.com/yugal-07/Screech
+cd Screech
 npm install
 npm run dev
 ```
 
-Other handy commands:
-
-```sh
-npm run build      # typecheck + production build
-npm run preview    # preview the production build
-npm test           # run tests
-npm run typecheck  # TypeScript only
-```
 
 ## Nerdy bits
 
