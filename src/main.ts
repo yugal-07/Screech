@@ -256,3 +256,19 @@ const statusTones: Record<ReceiveStatus, string> = {
   mismatch: 'bad',
   error: 'bad',
 };
+
+// Subtle 3D tilt on cards for an interactive feel; disabled for reduced motion.
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+if (!reduceMotion) {
+  for (const card of document.querySelectorAll<HTMLElement>('.card')) {
+    card.addEventListener('mousemove', (event: MouseEvent) => {
+      const rect = card.getBoundingClientRect();
+      const x = (event.clientX - rect.left) / rect.width - 0.5;
+      const y = (event.clientY - rect.top) / rect.height - 0.5;
+      card.style.transform = `rotateY(${(x * 6).toFixed(2)}deg) rotateX(${(-y * 6).toFixed(2)}deg) translateZ(6px)`;
+    });
+    card.addEventListener('mouseleave', () => {
+      card.style.transform = '';
+    });
+  }
+}

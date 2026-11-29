@@ -3,35 +3,49 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#12161c" />
+    <meta name="theme-color" content="#111524" />
+    <meta name="description" content="Screech sends a file between two devices with sound. No network required." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Screech</title>
   </head>
   <body>
     <main id="app">
-      <header>
+      <header class="hero">
+        <svg class="mark" viewBox="0 0 64 32" width="64" height="32" aria-hidden="true" focusable="false">
+          <path d="M2 16h8l4-9 6 18 6-18 4 9h8l4-9 6 18 6-18 4 9h2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
         <h1>Screech</h1>
-        <p class="sub">Send a file between two devices with sound.</p>
+        <p class="sub">One device sings. The other hears a file.</p>
+        <p class="lede">Offline · no cloud · just sound</p>
       </header>
 
-      <div class="modes" role="tablist" aria-label="Mode">
+      <div class="modes" role="tablist" aria-label="Transfer mode">
         <button id="tab-send" role="tab" aria-selected="true" type="button">Send</button>
         <button id="tab-receive" role="tab" aria-selected="false" type="button">Receive</button>
       </div>
 
-      <section id="send-panel" aria-labelledby="tab-send">
+      <section id="send-panel" class="card" aria-labelledby="tab-send">
+        <div class="card-head">
+          <span class="tag">Channel 01 · Transmit</span>
+        </div>
         <input id="file" type="file" class="visually-hidden" />
-        <label for="file" class="file-drop">Choose a file (up to 4 KiB)</label>
+        <label for="file" class="file-drop">
+          <span class="drop-icon" aria-hidden="true">↥</span>
+          Choose a file <small>up to 4 KiB</small>
+        </label>
         <p id="send-info" class="info">No file selected.</p>
         <div class="row">
-          <button id="play" type="button" disabled>Play tones</button>
+          <button id="play" type="button" class="primary" disabled>Play tones</button>
           <button id="download-audio" type="button" disabled>Download audio</button>
           <button id="stop-send" type="button" disabled>Stop</button>
         </div>
         <p id="send-status" class="status" aria-live="polite"></p>
       </section>
 
-      <section id="receive-panel" aria-labelledby="tab-receive" hidden>
+      <section id="receive-panel" class="card" aria-labelledby="tab-receive" hidden>
+        <div class="card-head">
+          <span class="tag">Channel 02 · Receive</span>
+        </div>
         <div class="row">
           <button id="listen" type="button">Start listening</button>
           <button id="stop-listen" type="button" disabled>Stop listening</button>
@@ -40,7 +54,10 @@
         <div class="meter" aria-hidden="true"><div id="meter-fill"></div></div>
         <p id="receive-info" class="info"></p>
         <input id="audio-file" type="file" accept="audio/*,.wav" class="visually-hidden" />
-        <label for="audio-file" class="file-drop">Decode from an audio file (the WAV saved by a sender)</label>
+        <label for="audio-file" class="file-drop">
+          <span class="drop-icon" aria-hidden="true">↧</span>
+          Decode from an audio file <small>the WAV saved by a sender</small>
+        </label>
         <div class="row">
           <a id="save" type="button" class="button-link" hidden>Save file</a>
           <button id="clear" type="button" hidden>Clear transfer</button>
@@ -50,8 +67,7 @@
       <footer>
         <p id="offline" class="hint" hidden>Ready offline</p>
         <p class="hint">
-          Phones and laptops: mic access needs HTTPS or http://localhost. Keep the devices 20–50 cm apart,
-          speaker volume low, and both screens awake.
+          Mic access needs HTTPS or http://localhost. Keep the devices 20–50 cm apart, speaker low, screens awake.
         </p>
       </footer>
     </main>
