@@ -194,7 +194,8 @@ function setReceiveStatus(update: ReceiveUpdate): void {
 
 function setMeter(rms: number): void {
   const level = Math.min(1, rms / 0.2);
-  meter.style.transform = `scaleX(${level})`;
+  const bars = Math.round(level * 20);
+  meter.textContent = '#'.repeat(bars) + '.'.repeat(20 - bars);
 }
 
 function showResult(bytes: Uint8Array): void {

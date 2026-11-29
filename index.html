@@ -3,72 +3,78 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#111524" />
+    <meta name="theme-color" content="#070b0a" />
     <meta name="description" content="Screech sends a file between two devices with sound. No network required." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Screech</title>
   </head>
   <body>
     <main id="app">
-      <header class="hero">
-        <svg class="mark" viewBox="0 0 64 32" width="64" height="32" aria-hidden="true" focusable="false">
-          <path d="M2 16h8l4-9 6 18 6-18 4 9h8l4-9 6 18 6-18 4 9h2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-        <h1>Screech</h1>
-        <p class="sub">One device sings. The other hears a file.</p>
-        <p class="lede">Offline · no cloud · just sound</p>
-      </header>
+      <pre class="banner" aria-hidden="true">
+  ____    ____   ____    _____   _____    ____   _   _  
+ / ___|  / ___| |  _ \  | ____| | ____|  / ___| | | | | 
+ \___ \ | |     | |_) | |  _|   |  _|   | |     | |_| | 
+  ___) || |___  |  _ <  | |___  | |___  | |___  |  _  | 
+ |____/  \____| |_| \_\ |_____| |_____|  \____| |_| |_| 
+   sound transfer terminal v1.0</pre>
 
       <div class="modes" role="tablist" aria-label="Transfer mode">
-        <button id="tab-send" role="tab" aria-selected="true" type="button">Send</button>
-        <button id="tab-receive" role="tab" aria-selected="false" type="button">Receive</button>
+        <button id="tab-send" role="tab" aria-selected="true" type="button">[1] SEND</button>
+        <button id="tab-receive" role="tab" aria-selected="false" type="button">[2] RECV</button>
       </div>
 
       <section id="send-panel" class="card" aria-labelledby="tab-send">
         <div class="card-head">
-          <span class="tag">Channel 01 · Transmit</span>
+          <span class="tag">+-- CHANNEL 01 / TRANSMIT -----------------------+</span>
         </div>
         <input id="file" type="file" class="visually-hidden" />
         <label for="file" class="file-drop">
-          <span class="drop-icon" aria-hidden="true">↥</span>
-          Choose a file <small>up to 4 KiB</small>
+          <span class="drop-art" aria-hidden="true">+-------+</span>
+          <span class="drop-art" aria-hidden="true">| SELECT |</span>
+          <span class="drop-art" aria-hidden="true">|  FILE  |</span>
+          <span class="drop-art" aria-hidden="true">+-------+</span>
+          <small>choose a file, up to 4 KiB</small>
         </label>
-        <p id="send-info" class="info">No file selected.</p>
+        <p id="send-info" class="info">| no file selected</p>
         <div class="row">
-          <button id="play" type="button" class="primary" disabled>Play tones</button>
-          <button id="download-audio" type="button" disabled>Download audio</button>
-          <button id="stop-send" type="button" disabled>Stop</button>
+          <button id="play" type="button" class="primary" disabled>[ PLAY ]</button>
+          <button id="download-audio" type="button" disabled>[ WAV ]</button>
+          <button id="stop-send" type="button" disabled>[ STOP ]</button>
         </div>
         <p id="send-status" class="status" aria-live="polite"></p>
       </section>
 
       <section id="receive-panel" class="card" aria-labelledby="tab-receive" hidden>
         <div class="card-head">
-          <span class="tag">Channel 02 · Receive</span>
+          <span class="tag">+-- CHANNEL 02 / RECEIVE ------------------------+</span>
         </div>
         <div class="row">
-          <button id="listen" type="button">Start listening</button>
-          <button id="stop-listen" type="button" disabled>Stop listening</button>
+          <button id="listen" type="button">[ LISTEN ]</button>
+          <button id="stop-listen" type="button" disabled>[ HALT ]</button>
         </div>
-        <p id="receive-status" class="status" aria-live="polite">Not listening.</p>
-        <div class="meter" aria-hidden="true"><div id="meter-fill"></div></div>
+        <p id="receive-status" class="status" aria-live="polite">not listening.</p>
+        <p class="meter" aria-hidden="true">[<span id="meter-fill">....................</span>....................]</p>
         <p id="receive-info" class="info"></p>
         <input id="audio-file" type="file" accept="audio/*,.wav" class="visually-hidden" />
         <label for="audio-file" class="file-drop">
-          <span class="drop-icon" aria-hidden="true">↧</span>
-          Decode from an audio file <small>the WAV saved by a sender</small>
+          <span class="drop-art" aria-hidden="true">+-------+</span>
+          <span class="drop-art" aria-hidden="true">| DECODE |</span>
+          <span class="drop-art" aria-hidden="true">|  WAV  |</span>
+          <span class="drop-art" aria-hidden="true">+-------+</span>
+          <small>audio file saved by a sender</small>
         </label>
         <div class="row">
-          <a id="save" type="button" class="button-link" hidden>Save file</a>
-          <button id="clear" type="button" hidden>Clear transfer</button>
+          <a id="save" type="button" class="button-link" hidden>[ SAVE ]</a>
+          <button id="clear" type="button" hidden>[ CLEAR ]</button>
         </div>
       </section>
 
       <footer>
-        <p id="offline" class="hint" hidden>Ready offline</p>
-        <p class="hint">
-          Mic access needs HTTPS or http://localhost. Keep the devices 20–50 cm apart, speaker low, screens awake.
-        </p>
+        <p class="hint">+--------------------------------------------------+</p>
+        <p id="offline" class="hint" hidden>| ready offline</p>
+        <p class="hint">| mic needs HTTPS or localhost. devices 20-50cm apart, |</p>
+        <p class="hint">| speaker low, screens awake.                         |</p>
+        <p class="hint">+--------------------------------------------------+</p>
       </footer>
     </main>
     <script type="module" src="/src/main.ts"></script>
