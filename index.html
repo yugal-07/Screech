@@ -3,85 +3,62 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#070b0a" />
+    <meta name="theme-color" content="#008080" />
     <meta name="description" content="Screech sends a file between two devices with sound. No network required." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Screech</title>
   </head>
   <body>
-    <main id="app">
-      <pre class="banner" aria-hidden="true">
-  ____    ____   ____    _____   _____    ____   _   _  
- / ___|  / ___| |  _ \  | ____| | ____|  / ___| | | | | 
- \___ \ | |     | |_) | |  _|   |  _|   | |     | |_| | 
-  ___) || |___  |  _ <  | |___  | |___  | |___  |  _  | 
- |____/  \____| |_| \_\ |_____| |_____|  \____| |_| |_| 
-   sound transfer terminal v1.0</pre>
-
-      <div class="modes" role="tablist" aria-label="Transfer mode">
-        <button id="tab-send" role="tab" aria-selected="true" type="button">[1] SEND</button>
-        <button id="tab-receive" role="tab" aria-selected="false" type="button">[2] RECV</button>
+    <div class="window">
+      <div class="titlebar">
+        <span>Screech — Sound Transfer</span>
+        <span class="titlebar-buttons" aria-hidden="true">
+          <span>_</span><span>□</span><span>×</span>
+        </span>
       </div>
 
-      <section id="send-panel" class="card" aria-labelledby="tab-send">
-        <div class="card-head">
-          <span class="tag">+-- CHANNEL 01 / TRANSMIT -----------------------+</span>
+      <main id="app">
+        <div class="tabs" role="tablist" aria-label="Transfer mode">
+          <button id="tab-send" role="tab" aria-selected="true" type="button">Send</button>
+          <button id="tab-receive" role="tab" aria-selected="false" type="button">Receive</button>
         </div>
-        <input id="file" type="file" class="visually-hidden" />
-        <label for="file" class="file-drop">
-          <span class="drop-art" aria-hidden="true">+-------+</span>
-          <span class="drop-art" aria-hidden="true">| SELECT |</span>
-          <span class="drop-art" aria-hidden="true">|  FILE  |</span>
-          <span class="drop-art" aria-hidden="true">+-------+</span>
-          <small>choose a file, up to 4 KiB</small>
-        </label>
-        <p id="send-info" class="info">| no file selected</p>
-        <label class="compat">
-          <input id="v1-compatible" type="checkbox" class="visually-hidden" />
-          <span class="checkbox-art" aria-hidden="true"></span>
-          <span>v1 compatible (slower, works with older receivers)</span>
-        </label>
-        <div class="row">
-          <button id="play" type="button" class="primary" disabled>[ PLAY ]</button>
-          <button id="download-audio" type="button" disabled>[ WAV ]</button>
-          <button id="stop-send" type="button" disabled>[ STOP ]</button>
-        </div>
-        <p id="send-status" class="status" aria-live="polite"></p>
-      </section>
 
-      <section id="receive-panel" class="card" aria-labelledby="tab-receive" hidden>
-        <div class="card-head">
-          <span class="tag">+-- CHANNEL 02 / RECEIVE ------------------------+</span>
-        </div>
-        <div class="row">
-          <button id="listen" type="button">[ LISTEN ]</button>
-          <button id="stop-listen" type="button" disabled>[ HALT ]</button>
-        </div>
-        <p id="receive-status" class="status" aria-live="polite">not listening.</p>
-        <p class="meter" aria-hidden="true">[<span id="meter-fill">....................</span>....................]</p>
-        <p id="receive-info" class="info"></p>
-        <input id="audio-file" type="file" accept="audio/*,.wav" class="visually-hidden" />
-        <label for="audio-file" class="file-drop">
-          <span class="drop-art" aria-hidden="true">+-------+</span>
-          <span class="drop-art" aria-hidden="true">| DECODE |</span>
-          <span class="drop-art" aria-hidden="true">|  WAV  |</span>
-          <span class="drop-art" aria-hidden="true">+-------+</span>
-          <small>audio file saved by a sender</small>
-        </label>
-        <div class="row">
-          <a id="save" type="button" class="button-link" hidden>[ SAVE ]</a>
-          <button id="clear" type="button" hidden>[ CLEAR ]</button>
-        </div>
-      </section>
+        <section id="send-panel" class="panel" aria-labelledby="tab-send">
+          <input id="file" type="file" class="visually-hidden" />
+          <label for="file" class="drop-area">Select a file… <small>up to 4 KiB</small></label>
+          <p id="send-info" class="label">No file selected.</p>
+          <label class="checkbox">
+            <input id="v1-compatible" type="checkbox" class="visually-hidden" />
+            <span class="checkbox-box" aria-hidden="true"></span>
+            <span>v1 compatible (slower, works with older receivers)</span>
+          </label>
+          <div class="buttons">
+            <button id="play" type="button" disabled>Play</button>
+            <button id="download-audio" type="button" disabled>Save WAV</button>
+            <button id="stop-send" type="button" disabled>Stop</button>
+          </div>
+          <p id="send-status" class="status-field" aria-live="polite"></p>
+        </section>
 
-      <footer>
-        <p class="hint">+--------------------------------------------------+</p>
-        <p id="offline" class="hint" hidden>| ready offline</p>
-        <p class="hint">| mic needs HTTPS or localhost. devices 20-50cm apart, |</p>
-        <p class="hint">| speaker low, screens awake.                         |</p>
-        <p class="hint">+--------------------------------------------------+</p>
-      </footer>
-    </main>
+        <section id="receive-panel" class="panel" aria-labelledby="tab-receive" hidden>
+          <div class="buttons">
+            <button id="listen" type="button">Listen</button>
+            <button id="stop-listen" type="button" disabled>Stop</button>
+          </div>
+          <p id="receive-status" class="status-field" aria-live="polite">Not listening.</p>
+          <div class="progress" aria-hidden="true"><span id="meter-fill"></span></div>
+          <p id="receive-info" class="label"></p>
+          <input id="audio-file" type="file" accept="audio/*,.wav" class="visually-hidden" />
+          <label for="audio-file" class="drop-area">Open WAV file… <small>from a sender</small></label>
+          <div class="buttons">
+            <a id="save" class="button" hidden>Save file</a>
+            <button id="clear" hidden>Clear</button>
+          </div>
+        </section>
+
+        <p id="offline" class="offline" hidden>Ready offline</p>
+      </main>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

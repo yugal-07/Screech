@@ -85,6 +85,7 @@ playButton.addEventListener('click', async () => {
   if (!context) context = new AudioContext();
   await context.resume();
   playing = true;
+  sendPanel.dataset.active = 'true';
   playButton.disabled = true;
   stopSend.disabled = false;
   sendStatus.textContent = 'Preparing tones…';
@@ -130,6 +131,7 @@ downloadAudio.addEventListener('click', async () => {
 
 function finishPlayback(): void {
   playing = false;
+  delete sendPanel.dataset.active;
   playback = null;
   stopSend.disabled = true;
   playButton.disabled = !prepared;
@@ -137,6 +139,7 @@ function finishPlayback(): void {
 
 function stopPlayback(): void {
   playing = false;
+  delete sendPanel.dataset.active;
   playback?.stop();
   playback = null;
   stopSend.disabled = true;
@@ -172,6 +175,9 @@ receiver.onChange((update: ReceiveUpdate) => {
 
 function setReceiveStatus(update: ReceiveUpdate): void {
   const session = receiver.collector.session;
+  const active = update.status === 'starting' || update.status === 'listening' || update.status === 'waiting' || update.status === 'verifying';
+  if (active) receivePanel.dataset.active = 'true';
+  else delete receivePanel.dataset.active;
   receiveStatus.textContent = update.message;
   receiveStatus.dataset.tone = statusTones[update.status];
   const progress = session
@@ -195,8 +201,7 @@ function setReceiveStatus(update: ReceiveUpdate): void {
 
 function setMeter(rms: number): void {
   const level = Math.min(1, rms / 0.2);
-  const bars = Math.round(level * 20);
-  meter.textContent = '#'.repeat(bars) + '.'.repeat(20 - bars);
+  meter.style.width = `${Math.round(level * 100)}%`;
 }
 
 function showResult(bytes: Uint8Array): void {
@@ -259,18 +264,6 @@ const statusTones: Record<ReceiveStatus, string> = {
   error: 'bad',
 };
 
-// Subtle 3D tilt on cards for an interactive feel; disabled for reduced motion.
-const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-if (!reduceMotion) {
-  for (const card of document.querySelectorAll<HTMLElement>('.card')) {
-    card.addEventListener('mousemove', (event: MouseEvent) => {
-      const rect = card.getBoundingClientRect();
-      const x = (event.clientX - rect.left) / rect.width - 0.5;
-      const y = (event.clientY - rect.top) / rect.height - 0.5;
-      card.style.transform = `rotateY(${(x * 6).toFixed(2)}deg) rotateX(${(-y * 6).toFixed(2)}deg) translateZ(6px)`;
-    });
-    card.addEventListener('mouseleave', () => {
-      card.style.transform = '';
-    });
-  }
-}
+// Win95 panel/status class names drive the themed active states.
+sendPanel.classList.add('panel');
+receivePanel.classList.add('panel');
