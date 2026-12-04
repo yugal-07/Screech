@@ -33,6 +33,22 @@ let downloading = false;
 let savedUrl: string | null = null;
 const receiver = new Receiver(showResult);
 
+const gameWindow = document.querySelector<HTMLElement>('.window');
+if (gameWindow) {
+  gameWindow.addEventListener('pointermove', (event) => {
+    if (event.pointerType === 'touch' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const bounds = gameWindow.getBoundingClientRect();
+    const x = (event.clientX - bounds.left) / bounds.width - 0.5;
+    const y = (event.clientY - bounds.top) / bounds.height - 0.5;
+    gameWindow.style.setProperty('--tilt-x', `${-y * 5}deg`);
+    gameWindow.style.setProperty('--tilt-y', `${x * 5}deg`);
+  });
+  gameWindow.addEventListener('pointerleave', () => {
+    gameWindow.style.setProperty('--tilt-x', '0deg');
+    gameWindow.style.setProperty('--tilt-y', '0deg');
+  });
+}
+
 function formatSeconds(seconds: number): string {
   const text = seconds >= 60 ? `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}` : `${Math.round(seconds)} s`;
   return text;
